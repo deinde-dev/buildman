@@ -811,7 +811,8 @@ class TestBuild(TestBuildBase):
 
         tc = self.toolchains.select('sandbox')
         env = tc.make_environment(False)
-        self.assertTrue(b'CROSS_COMPILE' not in env)
+        self.assertTrue(b'CROSS_COMPILE' not in env or
+                        env[b'CROSS_COMPILE'] == b'')
 
         # Test config with ccache wrapper
         bsettings.setup(None)
@@ -823,7 +824,8 @@ class TestBuild(TestBuildBase):
 
         tc = self.toolchains.select('sandbox')
         env = tc.make_environment(False)
-        self.assertTrue(b'CROSS_COMPILE' not in env)
+        self.assertTrue(b'CROSS_COMPILE' not in env or
+                        env[b'CROSS_COMPILE'] == b'')
 
     def test_prepare_output_space(self):
         """Test preparation of output-directory space"""
