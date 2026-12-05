@@ -3589,6 +3589,10 @@ class Kconfig(object):
     # other options by their base name, which means the symbol for the same
     # phase in each case.
     #
+    # A choice can have a 'phases' line too. Each phase listed then has a
+    # choice of its own, holding that phase's version of each option in it.
+    # The options take the phases of the choice, or list only some of them.
+    #
     # The phases are listed in scripts/xpl_phases in the source tree. This
     # follows scripts/kconfig/phase.c in U-Boot.
     #
@@ -3633,8 +3637,9 @@ class Kconfig(object):
         # node.phases. A '!' before a name leaves that phase out, starting
         # from every phase if nothing is selected yet.
 
-        if node.item.__class__ is not Symbol:
-            self._parse_error("'phases' is only supported in a config entry")
+        if node.item.__class__ not in (Symbol, Choice):
+            self._parse_error(
+                "'phases' is only supported in a config or choice entry")
 
         names = self._read_phases()
         every = (1 << len(names)) - 1
@@ -3675,24 +3680,40 @@ class Kconfig(object):
             msg = "{}:{}: error: {}".format(node.filename, node.linenr, msg)
         raise KconfigError(msg)
 
-    def _phase_collect(self, node, in_choice):
-        # Collects the phases of each symbol in the list starting at 'node',
-        # and the phases used inside each menu and 'if' block, so that one
-        # with nothing for a phase can be skipped. Returns the phases used in
-        # the list.
+    def _phase_collect(self, node, choice):
+        # Collects the phases of each symbol and choice in the list starting
+        # at 'node', and the phases used inside each menu and 'if' block, so
+        # that one with nothing for a phase can be skipped. 'choice' is the
+        # entry of the choice which holds the list, or None. Returns the
+        # phases used in the list.
+        #
+        # The options in a phased choice take its phases, unless they list
+        # some of them, while a choice without phases cannot hold phased
+        # options.
 
         mask = 0
         while node:
             item = node.item
-            if item.__class__ is Symbol and node.phases:
-                if in_choice:
+            if item.__class__ is Choice and node.phases:
+                child = node.list
+                while child:
+                    if child.item.__class__ is Symbol and not child.phases:
+                        child.phases = node.phases
+                    child = child.next
+            if item.__class__ in (Symbol, Choice) and node.phases:
+                if choice and not choice.phases:
                     self._phase_error(
-                        node, "'phases' is not supported in a choice")
+                        node, "'phases' is not supported in a choice without "
+                        "phases")
+                if choice and node.phases & ~choice.phases:
+                    self._phase_error(
+                        node, "'{}' is in a choice, so cannot have phases "
+                        "which the choice does not".format(item.name))
                 item.phases |= node.phases
                 mask |= node.phases
             if node.list:
                 inside = self._phase_collect(
-                    node.list, in_choice or item.__class__ is Choice)
+                    node.list, node if item.__class__ is Choice else choice)
                 if item is None or item is MENU:
                     node.phases = inside
                 mask |= inside
@@ -3701,10 +3722,10 @@ class Kconfig(object):
         return mask
 
     def _phase_check(self, sym):
-        # Checks that the entries of a phased option can be supported: each
-        # needs a 'phases' line, so that it is clear which phases it applies
-        # to, and a symbol which the option creates cannot have an entry of
-        # its own.
+        # Checks that the entries of a phased option or choice can be
+        # supported: each needs a 'phases' line, so that it is clear which
+        # phases it applies to, and a symbol which the option creates cannot
+        # have an entry of its own.
 
         names = self._phases
         for node in sym.nodes:
@@ -3712,6 +3733,8 @@ class Kconfig(object):
                 self._phase_error(
                     node, "'{}' has phases, so each of its entries needs a "
                     "'phases' line".format(sym.name))
+        if sym.__class__ is not Symbol:
+            return
         for phase in range(1, len(names)):
             if not sym.phases & (1 << phase):
                 continue
@@ -3722,7 +3745,7 @@ class Kconfig(object):
                     "cannot have an entry".format(inst.name, sym.name))
 
     def _phase_home(self, sym, phase):
-        # Returns the entry which holds a phased option in a phase. Where an
+        # Returns the entry which holds a phased option or choice in a phase. Where an
         # option has several entries for a phase, they are combined into one,
         # which takes the place of the first entry with a prompt, or the first
         # of all if none has one. Returns None if it is not in the phase.
@@ -3922,6 +3945,46 @@ class Kconfig(object):
 
         return node
 
+    def _phase_clone_choice(self, org, phase):
+        # Creates the entry of a phased choice for one phase. Each xPL phase
+        # has a choice of its own, holding that phase's version of each
+        # option in the choice. The primary phase keeps the original choice,
+        # whose options are already updated for that phase.
+
+        base = org.item
+        if phase:
+            choice = Choice()
+            choice.kconfig = self
+            choice.direct_dep = self.n
+            choice.orig_type = base.orig_type
+            choice.is_optional = base.is_optional
+            self.choices.append(choice)
+        else:
+            choice = base
+
+        node = self._phase_new_node(org, choice)
+        node.dep = self._phase_xlate_expr(org.dep, phase, org)
+        node.help = org.help
+        if org.prompt:
+            node.prompt = (org.prompt[0], self._phase_xlate_expr(
+                org.prompt[1], phase, org))
+        for default, expr in org.defaults:
+            node.defaults.append(
+                (self._phase_xlate_sym(default, phase, org),
+                 self._phase_xlate_expr(expr, phase, org)))
+        choice.nodes.append(node)
+
+        if phase:
+            node.list = self._phase_clone_list(org.list, node, phase)
+        else:
+            node.list = org.list
+            child = node.list
+            while child:
+                child.parent = node
+                child = child.next
+
+        return node
+
     def _phase_clone_list(self, org, parent, phase):
         # Copies the parts of the list starting at 'org' which are in a
         # phase, with each entry in a copy of the menus and 'if' blocks which
@@ -3936,6 +3999,9 @@ class Kconfig(object):
             if item.__class__ is Symbol:
                 if org.phases & bit and self._phase_home(item, phase) is org:
                     node = self._phase_clone_entry(org, phase)
+            elif item.__class__ is Choice:
+                if org.phases & bit and self._phase_home(item, phase) is org:
+                    node = self._phase_clone_choice(org, phase)
             elif (item is None or item is MENU) and org.phases & bit:
                 node = self._phase_new_node(org, item)
                 node.dep = self._phase_xlate_expr(org.dep, phase, org)
@@ -3964,7 +4030,8 @@ class Kconfig(object):
         # The entry which holds each option is replaced with a copy which is
         # translated for the primary phase. The other entries are removed,
         # since they are combined into it, along with any which do not
-        # include the primary phase.
+        # include the primary phase. A phased choice is replaced in the same
+        # way, after its options.
 
         prev = None
         org = parent.list
@@ -3974,6 +4041,12 @@ class Kconfig(object):
                 node = None
                 if self._phase_home(org.item, 0) is org:
                     node = self._phase_clone_entry(org, 0)
+                    node.parent = parent
+            elif org.item.__class__ is Choice and org.phases:
+                node = None
+                if self._phase_home(org.item, 0) is org:
+                    self._phase_fix_primary(org)
+                    node = self._phase_clone_choice(org, 0)
                     node.parent = parent
             elif org.list:
                 self._phase_fix_primary(org)
@@ -3999,14 +4072,16 @@ class Kconfig(object):
 
         if self._phases is None:
             return
-        if not self._phase_collect(self.top_node.list, False):
+        if not self._phase_collect(self.top_node.list, None):
             return
 
         syms = [sym for sym in _ordered_unique(self.defined_syms)
                 if sym.phases]
-        for sym in syms:
-            self._phase_check(sym)
-        self._phase_nodes = {sym: sym.nodes for sym in syms}
+        choices = [choice for choice in _ordered_unique(self.choices)
+                   if choice.phases]
+        for item in syms + choices:
+            self._phase_check(item)
+        self._phase_nodes = {item: item.nodes for item in syms + choices}
 
         names = self._phases
         mirrors = []
@@ -4028,9 +4103,17 @@ class Kconfig(object):
             mirrors.append(menu)
 
         # The entries for the primary phase replace the originals
-        for sym in syms:
-            sym.nodes = []
+        for item in syms + choices:
+            item.nodes = []
         self._phase_fix_primary(self.top_node)
+
+        # A choice which is not in the primary phase has no entry there
+        for choice in choices:
+            if not self._phase_homes.get((choice, 0)):
+                self.choices = [item for item in self.choices
+                                if item is not choice]
+                if choice.name:
+                    del self.named_choices[choice.name]
         for sym in syms:
             home = self._phase_homes.get((sym, 0))
             if home:
@@ -5665,6 +5748,7 @@ class Choice(object):
         "name",
         "nodes",
         "orig_type",
+        "phases",
         "syms",
         "user_selection",
         "user_value",
@@ -5879,6 +5963,10 @@ class Choice(object):
         Choice constructor -- not intended to be called directly by Kconfiglib
         clients.
         """
+        # U-Boot: Mask of the phases in which the choice exists, if it has a
+        # 'phases' line; 0 if it is the same in every phase
+        self.phases = 0
+
         # These attributes are always set on the instance from outside and
         # don't need defaults:
         #   direct_dep
