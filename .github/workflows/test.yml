@@ -12,7 +12,7 @@ env:
   # U-Boot source for the tests which run its Kconfig tools (see UBOOT_SRC
   # in buildman/func_test.py). It must be recent enough to have the
   # BUILDMAN_TEST_A option in test/Kconfig
-  UBOOT_REPO: https://concept.u-boot.org/u-boot/u-boot.git
+  UBOOT_REPO: https://concept.deinde.dev/u-boot/u-boot.git
   UBOOT_REF: 1c030e0e7b89f178bfb8353d5a236d4e11eebf69
 
 jobs:
