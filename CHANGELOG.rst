@@ -8,6 +8,13 @@ the project follows `Semantic Versioning <https://semver.org/>`_.
 Unreleased
 ----------
 
+Added
+~~~~~
+- A ``choice`` can have a ``phases`` line, as U-Boot's Kconfig now allows.
+  Each phase listed has a choice of its own, holding that phase's version of
+  each option in it, so the board scan and qconfig see the same options as
+  U-Boot's own tools.
+
 Changed
 ~~~~~~~
 - Sizes, configs and kept outputs cover every xPL phase listed in

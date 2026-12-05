@@ -144,6 +144,80 @@ CONFIG_SPL_IN_IF=y
 CONFIG_SPL_BY_ARCH=y
 '''
 
+# These are from U-Boot's scripts/kconfig/tests/phases_choice, in the same way
+CHOICE_KCONFIG = '''config SPL
+	bool "Enable SPL"
+
+config TPL
+	bool "Enable TPL"
+
+config DM
+	bool "Driver model"
+	phases all
+
+choice
+	prompt "Console"
+	phases all
+	depends on DM
+	default CONSOLE_UART
+
+config CONSOLE_UART
+	bool "UART"
+
+config CONSOLE_NONE
+	bool "None"
+
+endchoice
+
+config UART_RATE
+	int "UART rate"
+	phases all
+	depends on CONSOLE_UART
+	default 115200
+
+choice
+	prompt "Loader"
+	phases spl tpl
+	default LOADER_MMC
+
+config LOADER_MMC
+	bool "MMC"
+
+config LOADER_SPI
+	bool "SPI"
+
+config LOADER_NAND
+	bool "NAND"
+	phases spl
+
+endchoice
+'''
+
+CHOICE_CONFIG = '''CONFIG_SPL=y
+CONFIG_TPL=y
+CONFIG_DM=y
+CONFIG_SPL_DM=y
+CONFIG_SPL_CONSOLE_NONE=y
+CONFIG_TPL_LOADER_SPI=y
+'''
+
+CHOICE_EXPECTED = '''CONFIG_SPL=y
+CONFIG_TPL=y
+CONFIG_DM=y
+CONFIG_CONSOLE_UART=y
+# CONFIG_CONSOLE_NONE is not set
+CONFIG_UART_RATE=115200
+# CONFIG_TPL_DM is not set
+# CONFIG_TPL_LOADER_MMC is not set
+CONFIG_TPL_LOADER_SPI=y
+CONFIG_SPL_DM=y
+# CONFIG_SPL_CONSOLE_UART is not set
+CONFIG_SPL_CONSOLE_NONE=y
+CONFIG_SPL_LOADER_MMC=y
+# CONFIG_SPL_LOADER_SPI is not set
+# CONFIG_SPL_LOADER_NAND is not set
+'''
+
 # Start of each test Kconfig, which enables the phases
 HEAD = '''config SPL
 	bool "Enable SPL"
@@ -390,6 +464,42 @@ config PRIMARY_NET
         self.assertEqual([msg.format('selects'), msg.format('implies')],
                          kconf.warnings)
 
+    def test_choice(self):
+        """A choice with phases has a choice of its own in each phase"""
+        kconf = self.parse(CHOICE_KCONFIG)
+        self.assertEqual([], kconf.warnings)
+        self.write('config', CHOICE_CONFIG)
+        kconf.load_config(os.path.join(self.srctree, 'config'))
+        self.assertEqual(config_lines(CHOICE_EXPECTED),
+                         self.write_config(kconf))
+
+        # Each phase's options are in a choice of their own
+        syms = kconf.syms
+        console = syms['CONSOLE_UART'].choice
+        spl_console = syms['SPL_CONSOLE_UART'].choice
+        self.assertIsNot(console, spl_console)
+        self.assertEqual([syms['SPL_CONSOLE_UART'], syms['SPL_CONSOLE_NONE']],
+                         spl_console.syms)
+        self.assertIs(syms['SPL_CONSOLE_NONE'], spl_console.selection)
+        self.assertEqual('SPL_DM && SPL',
+                         kconfiglib.expr_str(spl_console.direct_dep))
+        self.assertEqual(
+            [('SPL_CONSOLE_UART', 'SPL_DM && SPL')],
+            [(kconfiglib.expr_str(val), kconfiglib.expr_str(expr))
+             for val, expr in spl_console.defaults])
+
+        # An option can have only some of the choice's phases
+        self.assertNotIn('TPL_LOADER_NAND', syms)
+        self.assertIs(syms['SPL_LOADER_MMC'].choice,
+                      syms['SPL_LOADER_NAND'].choice)
+
+        # A choice which leaves out the primary phase has no choice there
+        self.assertEqual([], syms['LOADER_MMC'].nodes)
+        self.assertIsNone(syms['LOADER_MMC'].choice)
+
+        # Console has one choice for each phase and Loader one for SPL and TPL
+        self.assertEqual(5, len(kconf.unique_choices))
+
     def test_errors(self):
         """Uses of 'phases' which are not supported are reported"""
         self.check_error(HEAD + '''config SERIAL
@@ -408,7 +518,19 @@ config CONSOLE_UART
 	phases all
 
 endchoice
-''', "Kconfig:10: error: 'phases' is not supported in a choice")
+''', "Kconfig:10: error: 'phases' is not supported in a choice without "
+                         "phases")
+        self.check_error(HEAD + '''choice
+	prompt "Bus"
+	phases spl
+
+config BUS_A
+	bool "A"
+	phases ppl spl
+
+endchoice
+''', "Kconfig:11: error: 'BUS_A' is in a choice, so cannot have phases which "
+                         "the choice does not")
         self.check_error(HEAD + '''config DM
 	bool "Driver model"
 	phases all
@@ -428,7 +550,7 @@ config SPL_DM
         self.check_error(HEAD + '''menu "Menu"
 	phases all
 endmenu
-''', "'phases' is only supported in a config entry")
+''', "'phases' is only supported in a config or choice entry")
 
     def test_value_errors(self):
         """The value of an option which is not in the phase cannot be used"""
@@ -467,16 +589,21 @@ endmenu
                          'spl bootph-pre-ram\n')
 
     def test_uboot(self):
-        """The test in a U-Boot tree gives the same result, if there is one"""
+        """The tests in a U-Boot tree give the same result, if there is one"""
         uboot = os.environ.get('UBOOT_SRC')
         tdir = uboot and os.path.join(uboot, 'scripts/kconfig/tests/phases')
         if not tdir or not os.path.exists(tdir):
             self.skipTest('No U-Boot tree with a test for phases')
-        os.environ['srctree'] = tdir
-        kconf = kconfiglib.Kconfig(warn=True, warn_to_stderr=False)
-        self.assertEqual([], kconf.warnings)
-        kconf.load_config(os.path.join(tdir, 'config'))
-        with open(os.path.join(tdir, 'expected_config'),
-                  encoding='utf-8') as inf:
-            self.assertEqual(config_lines(inf.read()),
-                             self.write_config(kconf))
+        for name in ('phases', 'phases_choice'):
+            tdir = os.path.join(uboot, 'scripts/kconfig/tests', name)
+            if not os.path.exists(tdir):
+                continue
+            with self.subTest(name):
+                os.environ['srctree'] = tdir
+                kconf = kconfiglib.Kconfig(warn=True, warn_to_stderr=False)
+                self.assertEqual([], kconf.warnings)
+                kconf.load_config(os.path.join(tdir, 'config'))
+                with open(os.path.join(tdir, 'expected_config'),
+                          encoding='utf-8') as inf:
+                    self.assertEqual(config_lines(inf.read()),
+                                     self.write_config(kconf))
