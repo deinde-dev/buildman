@@ -3599,8 +3599,11 @@ class Kconfig(object):
 
     def _read_phases(self):
         # Reads the list of phases from scripts/xpl_phases in the source tree,
-        # returning their upper-case names with the primary phase first. Bit N
-        # of a phase mask selects the phase at index N.
+        # returning their upper-case names with the primary phase first and
+        # TOOLS last. Bit N of a phase mask selects the phase at index N.
+        #
+        # The host tools are not a phase, but have options of their own, with
+        # TOOLS as the prefix, so 'tools' can be listed in the same way.
         #
         # Each line has the name of a phase, its devicetree tag and optional
         # flags. The phase with the 'primary' flag is the primary one.
@@ -3629,20 +3632,21 @@ class Kconfig(object):
         if not primary:
             self._parse_error("{} has no primary phase".format(fname))
 
-        self._phases = [primary] + names
+        self._phases = [primary] + names + ["TOOLS"]
         return self._phases
 
     def _parse_phases(self, node):
         # Parses the phase names on a 'phases' line, adding them to
         # node.phases. A '!' before a name leaves that phase out, starting
-        # from every phase if nothing is selected yet.
+        # from every phase if nothing is selected yet. 'all' and the
+        # starting point leave out the host tools, which come last.
 
         if node.item.__class__ not in (Symbol, Choice):
             self._parse_error(
                 "'phases' is only supported in a config or choice entry")
 
         names = self._read_phases()
-        every = (1 << len(names)) - 1
+        every = (1 << (len(names) - 1)) - 1
         words = self._tokens[1].split("#")[0].replace("!", " !").split()
         if not words:
             self._parse_error("expected a phase after 'phases'")
@@ -3804,7 +3808,7 @@ class Kconfig(object):
                 res = twin
             else:
                 # This includes a twin for the host tools
-                for name in names[1:] + ["TOOLS"]:
+                for name in names[1:]:
                     twin = self.syms.get("{}_{}".format(name, sym.name))
                     if twin and twin.nodes:
                         res = self.n
@@ -3985,10 +3989,24 @@ class Kconfig(object):
 
         return node
 
+    def _phase_has_prompt(self, node):
+        # Returns True if any option in the list starting at 'node', or
+        # below it, has a prompt
+
+        while node:
+            if node.item.__class__ in _SYMBOL_CHOICE and node.prompt:
+                return True
+            if self._phase_has_prompt(node.list):
+                return True
+            node = node.next
+
+        return False
+
     def _phase_clone_list(self, org, parent, phase):
         # Copies the parts of the list starting at 'org' which are in a
         # phase, with each entry in a copy of the menus and 'if' blocks which
-        # enclose the original. Returns the first node of the new list, or
+        # enclose the original. A copy of a menu has no prompt if none of the
+        # options in it has one. Returns the first node of the new list, or
         # None if there is nothing for the phase.
 
         bit = 1 << phase
@@ -4008,6 +4026,9 @@ class Kconfig(object):
                 node.list = self._phase_clone_list(org.list, node, phase)
                 if not node.list:
                     node = None
+                elif item is MENU and not self._phase_has_prompt(node.list):
+                    # This is not shown as an empty menu, but acts as an 'if'
+                    node.item = None
                 elif item is MENU:
                     node.prompt = (org.prompt[0], self._phase_xlate_expr(
                         org.prompt[1], phase, org))
@@ -4066,9 +4087,10 @@ class Kconfig(object):
     def _expand_phases(self):
         # Creates the symbols and menus for the phased entries. This is called
         # once the Kconfig files are parsed, before the menu tree is
-        # finalised. For each phase other than the primary one it adds a menu
-        # at the end of the main menu, holding that phase's version of each
-        # phased entry.
+        # finalised. For each phase other than the primary one, and for the
+        # host tools, it adds a menu at the end of the main menu, holding that
+        # phase's version of each phased entry. The menu has no prompt if
+        # none of the options in it has one.
 
         if self._phases is None:
             return
@@ -4091,15 +4113,19 @@ class Kconfig(object):
                                                phase)
             if not menu.list:
                 continue
-            menu.prompt = ("{} phase options".format(names[phase]), self.y)
-            menu.visibility = self.y
+            if self._phase_has_prompt(menu.list):
+                menu.prompt = ("{} phase options".format(names[phase]),
+                               self.y)
+                menu.visibility = self.y
+                self.menus.append(menu)
+            else:
+                menu.item = None
             menu.parent = self.top_node
 
             # The options of a phase depend on the phase being enabled
             sym = self.syms.get(names[phase])
             if sym and sym.nodes:
                 menu.dep = sym
-            self.menus.append(menu)
             mirrors.append(menu)
 
         # The entries for the primary phase replace the originals
