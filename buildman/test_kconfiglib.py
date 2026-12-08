@@ -82,6 +82,17 @@ config IN_MENU
 
 endmenu
 
+menu "Partitions"
+
+config PART_DOS
+	bool "DOS partition table"
+
+config PARTITIONS
+	def_bool y
+	phases all
+
+endmenu
+
 if SERIAL
 
 config IN_IF
@@ -130,16 +141,20 @@ CONFIG_GLOBAL=y
 CONFIG_USES_GLOBAL=y
 CONFIG_PRIMARY_ONLY=y
 # CONFIG_IN_MENU is not set
+# CONFIG_PART_DOS is not set
+CONFIG_PARTITIONS=y
 CONFIG_IN_IF=y
 CONFIG_BY_ARCH=y
 # CONFIG_TPL_DM is not set
 CONFIG_TPL_MAX_SIZE=0x1000
+CONFIG_TPL_PARTITIONS=y
 CONFIG_TPL_BY_ARCH=y
 CONFIG_SPL_DM=y
 CONFIG_SPL_PRINTF=y
 CONFIG_SPL_SERIAL=y
 CONFIG_SPL_MAX_SIZE=0x2000
 CONFIG_SPL_IN_MENU=y
+CONFIG_SPL_PARTITIONS=y
 CONFIG_SPL_IN_IF=y
 CONFIG_SPL_BY_ARCH=y
 '''
@@ -216,6 +231,73 @@ CONFIG_SPL_CONSOLE_NONE=y
 CONFIG_SPL_LOADER_MMC=y
 # CONFIG_SPL_LOADER_SPI is not set
 # CONFIG_SPL_LOADER_NAND is not set
+'''
+
+# These are from U-Boot's scripts/kconfig/tests/phases_tools, in the same way
+TOOLS_PHASES = '''# Phases used by the test
+spl	bootph-pre-ram
+ppl	-		primary
+'''
+
+TOOLS_KCONFIG = '''config SPL
+	bool "Enable SPL"
+
+config DM
+	bool "Driver model"
+	phases all
+
+config FIT
+	bool "FIT images"
+	phases ppl spl
+
+config FIT
+	def_bool y
+	phases tools
+
+config FIT_SIGNATURE
+	bool "FIT signatures"
+	phases ppl spl
+	depends on FIT
+
+config FIT_SIGNATURE
+	def_bool y
+	phases tools
+	depends on FIT && TOOLS_LIBCRYPTO
+
+config FIT_MAX_SIZE
+	hex
+	phases ppl tools
+	depends on FIT_SIGNATURE
+	default 0x1000
+
+config TOOLS_LIBCRYPTO
+	bool "Use libcrypto in the host tools"
+	default y
+
+config USES_DM
+	def_bool y
+	phases tools
+	depends on DM
+'''
+
+TOOLS_CONFIG = '''CONFIG_SPL=y
+CONFIG_DM=y
+CONFIG_SPL_DM=y
+CONFIG_FIT=y
+CONFIG_SPL_FIT=y
+'''
+
+TOOLS_EXPECTED = '''CONFIG_SPL=y
+CONFIG_DM=y
+CONFIG_FIT=y
+# CONFIG_FIT_SIGNATURE is not set
+CONFIG_TOOLS_LIBCRYPTO=y
+CONFIG_SPL_DM=y
+CONFIG_SPL_FIT=y
+# CONFIG_SPL_FIT_SIGNATURE is not set
+CONFIG_TOOLS_FIT=y
+CONFIG_TOOLS_FIT_SIGNATURE=y
+CONFIG_TOOLS_FIT_MAX_SIZE=0x1000
 '''
 
 # Start of each test Kconfig, which enables the phases
@@ -500,6 +582,44 @@ config PRIMARY_NET
         # Console has one choice for each phase and Loader one for SPL and TPL
         self.assertEqual(5, len(kconf.unique_choices))
 
+    def test_tools(self):
+        """'tools' creates the symbol for the host tools"""
+        kconf = self.parse(TOOLS_KCONFIG, TOOLS_PHASES)
+        self.assertEqual([], kconf.warnings)
+        self.write('config', TOOLS_CONFIG)
+        kconf.load_config(os.path.join(self.srctree, 'config'))
+        self.assertEqual(config_lines(TOOLS_EXPECTED),
+                         self.write_config(kconf))
+
+        # The host tools have their own attributes
+        syms = kconf.syms
+        self.assertEqual('TOOLS_FIT && TOOLS_LIBCRYPTO', kconfiglib.expr_str(
+            syms['TOOLS_FIT_SIGNATURE'].direct_dep))
+        self.assertEqual('SPL_FIT && SPL', kconfiglib.expr_str(
+            syms['SPL_FIT_SIGNATURE'].direct_dep))
+
+        # 'all' does not include the host tools
+        self.assertNotIn('TOOLS_DM', syms)
+        self.assertEqual('n', syms['TOOLS_USES_DM'].str_value)
+
+        # None of the options for the host tools has a prompt, so neither
+        # does their menu
+        self.assertEqual(['SPL phase options'],
+                         [node.prompt[0] for node in kconf.menus
+                          if node.prompt[0].endswith('phase options')])
+
+    def test_empty_menu(self):
+        """A copy of a menu has no prompt if none of its options has one"""
+        kconf = self.parse(PHASES_KCONFIG)
+        syms = kconf.syms
+        self.assertEqual('Partitions',
+                         syms['PARTITIONS'].nodes[0].parent.prompt[0])
+        for name in ('SPL_PARTITIONS', 'TPL_PARTITIONS'):
+            parent = syms[name].nodes[0].parent
+            self.assertEqual(name[:3] + ' phase options', parent.prompt[0])
+        self.assertEqual(1, len([node for node in kconf.menus
+                                 if node.prompt[0] == 'Partitions']))
+
     def test_errors(self):
         """Uses of 'phases' which are not supported are reported"""
         self.check_error(HEAD + '''config SERIAL
@@ -539,6 +659,14 @@ config SPL_DM
 	bool "Driver model in SPL"
 ''', "Kconfig:11: error: 'SPL_DM' comes from the phases of 'DM', so cannot "
                          "have an entry")
+        self.check_error(HEAD + '''config CRC
+	def_bool y
+	phases tools
+
+config TOOLS_CRC
+	bool "CRC in the host tools"
+''', "Kconfig:11: error: 'TOOLS_CRC' comes from the phases of 'CRC', so "
+                         "cannot have an entry")
         self.check_error(HEAD + '''config FOO
 	bool "Foo"
 	phases rpl
@@ -594,7 +722,7 @@ endmenu
         tdir = uboot and os.path.join(uboot, 'scripts/kconfig/tests/phases')
         if not tdir or not os.path.exists(tdir):
             self.skipTest('No U-Boot tree with a test for phases')
-        for name in ('phases', 'phases_choice'):
+        for name in ('phases', 'phases_choice', 'phases_tools'):
             tdir = os.path.join(uboot, 'scripts/kconfig/tests', name)
             if not os.path.exists(tdir):
                 continue

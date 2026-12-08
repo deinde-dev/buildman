@@ -5,6 +5,21 @@ All notable changes to this project are documented here. The format is
 based on `Keep a Changelog <https://keepachangelog.com/en/1.1.0/>`_ and
 the project follows `Semantic Versioning <https://semver.org/>`_.
 
+Unreleased
+----------
+
+Added
+~~~~~
+- A ``phases`` line can list ``tools``, as U-Boot's Kconfig now allows,
+  creating the ``TOOLS_`` version of the option for the host tools. ``all``
+  does not include it.
+
+Changed
+~~~~~~~
+- The copy of a menu in a phase's options has no prompt if none of the
+  options in it has one, as in U-Boot's Kconfig, rather than appearing as an
+  empty menu.
+
 0.6.0 - 2026-12-05
 ------------------
 
