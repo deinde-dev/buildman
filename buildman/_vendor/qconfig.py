@@ -1581,13 +1581,11 @@ def scan_src_files(fname_dict, all_uses, fname_uses):
 
 MODE_NORMAL, MODE_SPL, MODE_PROPER = range(3)
 
-def do_scan_source(path, do_update, do_update_source, show_conflicts,
-                   do_commit):
+def do_scan_source(path, do_update_source, show_conflicts, do_commit):
     """Scan the source tree for Kconfig inconsistencies
 
     Args:
         path (str): Path to source tree
-        do_update (bool): True to write to scripts/conf_nospl file
         do_update_source (bool): True to update source to remove invalid use of
            CONFIG_IS_ENABLED()
         show_conflicts (bool): True to show conflicts between the source code
@@ -1829,31 +1827,6 @@ def do_scan_source(path, do_update, do_update_source, show_conflicts,
         for item in sorted(proper_not_found):
             print(f'   {item}')
 
-    def write_update(spl_not_found):
-        """Write the updated scripts/conf_nospl file
-
-        Args:
-            spl_not_found (set of str): Options which are used in an SPL
-                context but have no SPL_ Kconfig
-        """
-        with open(os.path.join(path, 'scripts', 'conf_nospl'), 'w',
-                  encoding='utf-8') as out:
-            print('''# Options which are never enabled in SPL.
-
-Generally, options which have no SPL_ prefix (e.g. CONFIG_FOO) apply to all
-SPL build phases. This allows things like ARCH_ARM to propagate to all builds
-without the hassle of generating a separate SPL version for each phase. But in
-some cases this is not wanted.
-
-This file lists options which don't have an SPL equivalent, but still should not
-be enabled in SPL builds. It is necessary since kconfig cannot tell (just by
-looking at the Kconfig description) whether it applies to Proper builds only,
-or to all builds.
-''',
-                  file=out)
-            for item in sorted(spl_not_found):
-                print(item, file=out)
-
     def check_conflict(kconf, all_uses, show):
         """Check conflicts between uses of CONFIG options in source
 
@@ -2014,10 +1987,6 @@ or to all builds.
 
     show_summary(spl_not_found, proper_not_found)
 
-    # Write out the updated information
-    if do_update:
-        write_update(spl_not_found)
-
 
 def parse_args():
     """Parse the program arguments
@@ -2084,8 +2053,6 @@ doc/develop/qconfig.rst for documentation.'''
                       help='run unit tests')
     parser.add_argument('-y', '--yes', action='store_true', default=False,
                       help="respond 'yes' to any prompts")
-    parser.add_argument('-u', '--update', action='store_true', default=False,
-                      help="update scripts/ files (use with --scan-source)")
     parser.add_argument('-U', '--update-source', action='store_true',
                       help="update source code (use with --scan-source)")
     parser.add_argument('-v', '--verbose', action='store_true', default=False,
@@ -2435,8 +2402,8 @@ def main():
     if args.test:
         return do_tests()
     if args.scan_source:
-        do_scan_source(os.getcwd(), args.update, args.update_source,
-                       args.list_problems, args.commit)
+        do_scan_source(os.getcwd(), args.update_source, args.list_problems,
+                       args.commit)
         return 0
     if args.imply:
         if imply(args):

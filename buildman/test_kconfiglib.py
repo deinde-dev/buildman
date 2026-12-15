@@ -582,6 +582,55 @@ config PRIMARY_NET
         # Console has one choice for each phase and Loader one for SPL and TPL
         self.assertEqual(5, len(kconf.unique_choices))
 
+    def test_choice_primary(self):
+        """An option in a choice without phases can have the primary phase"""
+        kconf = self.parse(HEAD + '''choice
+	prompt "Board"
+	default BOARD_A
+
+config BOARD_A
+	bool "Board A"
+	phases ppl
+
+config BOARD_B
+	bool "Board B"
+
+endchoice
+
+config BOARD_NAME
+	string "Board name"
+	phases ppl spl
+	default "a" if BOARD_A
+	default "other"
+''')
+        self.assertEqual([], kconf.warnings)
+        syms = kconf.syms
+
+        # The option stays in the choice, which is not copied for any phase
+        self.assertIs(syms['BOARD_A'].choice, syms['BOARD_B'].choice)
+        self.assertEqual(1, len(kconf.unique_choices))
+        self.assertNotIn('SPL_BOARD_A', syms)
+
+        # It is off in SPL, so SPL's board name does not use it
+        syms['SPL'].set_value(2)
+        self.assertEqual(['CONFIG_SPL=y', '# CONFIG_TPL is not set',
+                          'CONFIG_BOARD_A=y', '# CONFIG_BOARD_B is not set',
+                          'CONFIG_BOARD_NAME="a"',
+                          'CONFIG_SPL_BOARD_NAME="other"'],
+                         self.write_config(kconf))
+
+        # Any other phase is an error
+        self.check_error(HEAD + '''choice
+	prompt "Board"
+
+config BOARD_A
+	bool "Board A"
+	phases ppl spl
+
+endchoice
+''', "Kconfig:10: error: 'BOARD_A' is in a choice without phases, so can "
+                         "only have the primary phase")
+
     def test_tools(self):
         """'tools' creates the symbol for the host tools"""
         kconf = self.parse(TOOLS_KCONFIG, TOOLS_PHASES)
@@ -638,8 +687,8 @@ config CONSOLE_UART
 	phases all
 
 endchoice
-''', "Kconfig:10: error: 'phases' is not supported in a choice without "
-                         "phases")
+''', "Kconfig:10: error: 'CONSOLE_UART' is in a choice without phases, so "
+                         "can only have the primary phase")
         self.check_error(HEAD + '''choice
 	prompt "Bus"
 	phases spl
@@ -722,7 +771,8 @@ endmenu
         tdir = uboot and os.path.join(uboot, 'scripts/kconfig/tests/phases')
         if not tdir or not os.path.exists(tdir):
             self.skipTest('No U-Boot tree with a test for phases')
-        for name in ('phases', 'phases_choice', 'phases_tools'):
+        for name in ('phases', 'phases_choice', 'phases_choice_primary',
+                     'phases_tools'):
             tdir = os.path.join(uboot, 'scripts/kconfig/tests', name)
             if not os.path.exists(tdir):
                 continue
