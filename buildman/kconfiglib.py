@@ -851,6 +851,7 @@ class Kconfig(object):
         # Parsing-related
         "_parsing_kconfigs",
         "_phase_homes",
+        "_phase_kept",
         "_phase_nodes",
         "_phases",
         "_readline",
@@ -994,11 +995,13 @@ class Kconfig(object):
         self.defined_syms = []
 
         # U-Boot: Names of the phases, which are read if a 'phases' line is
-        # seen, the entries of each phased option and the entry which holds
-        # the option in each phase
+        # seen, the entries of each phased option, the entry which holds
+        # the option in each phase, and the options in a choice without
+        # phases, whose entries are left as they are
         self._phases = None
         self._phase_nodes = {}
         self._phase_homes = {}
+        self._phase_kept = set()
         self.missing_syms = []
         self.named_choices = {}
         self.choices = []
@@ -3692,8 +3695,9 @@ class Kconfig(object):
         # phases used in the list.
         #
         # The options in a phased choice take its phases, unless they list
-        # some of them, while a choice without phases cannot hold phased
-        # options.
+        # some of them. An option in a choice without phases can only list
+        # the primary phase, which keeps it out of the other phases; its
+        # entry is otherwise left as it is.
 
         mask = 0
         while node:
@@ -3704,11 +3708,18 @@ class Kconfig(object):
                     if child.item.__class__ is Symbol and not child.phases:
                         child.phases = node.phases
                     child = child.next
-            if item.__class__ in (Symbol, Choice) and node.phases:
-                if choice and not choice.phases:
+            if (item.__class__ is Symbol and node.phases and choice and
+                    not choice.phases):
+                if node.phases != 1:
                     self._phase_error(
-                        node, "'phases' is not supported in a choice without "
-                        "phases")
+                        node, "'{}' is in a choice without phases, so can "
+                        "only have the primary phase".format(item.name))
+
+                # The symbol keeps its phases, but not its entry
+                item.phases |= node.phases
+                node.phases = 0
+                self._phase_kept.add(item)
+            elif item.__class__ in (Symbol, Choice) and node.phases:
                 if choice and node.phases & ~choice.phases:
                     self._phase_error(
                         node, "'{}' is in a choice, so cannot have phases "
@@ -4098,7 +4109,7 @@ class Kconfig(object):
             return
 
         syms = [sym for sym in _ordered_unique(self.defined_syms)
-                if sym.phases]
+                if sym.phases and sym not in self._phase_kept]
         choices = [choice for choice in _ordered_unique(self.choices)
                    if choice.phases]
         for item in syms + choices:

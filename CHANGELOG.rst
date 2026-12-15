@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format is
 based on `Keep a Changelog <https://keepachangelog.com/en/1.1.0/>`_ and
 the project follows `Semantic Versioning <https://semver.org/>`_.
 
+Unreleased
+----------
+
+Changed
+~~~~~~~
+- An option in a choice without a ``phases`` line can have ``phases ppl``,
+  as U-Boot's Kconfig now allows. It stays in the choice but is left out of
+  the xPL phases. Any other phases are still an error.
+
 0.7.0 - 2026-12-08
 ------------------
 
