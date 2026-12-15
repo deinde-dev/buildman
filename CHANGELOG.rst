@@ -14,6 +14,11 @@ Changed
   as U-Boot's Kconfig now allows. It stays in the choice but is left out of
   the xPL phases. Any other phases are still an error.
 
+Removed
+~~~~~~~
+- qconfig's ``-u`` option, which rewrote U-Boot's ``scripts/conf_nospl``
+  with ``--scan-source``. U-Boot uses ``phases ppl`` instead of that file.
+
 0.7.0 - 2026-12-08
 ------------------
 
