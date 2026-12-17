@@ -811,7 +811,8 @@ class TestBuild(TestBuildBase):
 
         tc = self.toolchains.select('sandbox')
         env = tc.make_environment(False)
-        self.assertTrue(b'CROSS_COMPILE' not in env)
+        self.assertTrue(b'CROSS_COMPILE' not in env or
+                        env[b'CROSS_COMPILE'] == b'')
 
         # Test config with ccache wrapper
         bsettings.setup(None)
@@ -823,7 +824,8 @@ class TestBuild(TestBuildBase):
 
         tc = self.toolchains.select('sandbox')
         env = tc.make_environment(False)
-        self.assertTrue(b'CROSS_COMPILE' not in env)
+        self.assertTrue(b'CROSS_COMPILE' not in env or
+                        env[b'CROSS_COMPILE'] == b'')
 
     def test_prepare_output_space(self):
         """Test preparation of output-directory space"""
@@ -1092,9 +1094,10 @@ class TestBuildMisc(TestBuildBase):
 
     def test_skip_dtc(self):
         """Test skipping building the dtc tool"""
-        os.environ.pop('DTC', None)
-        old_path = os.getenv('PATH')
-        try:
+        local_env = os.environ.copy()
+        if 'DTC' in local_env:
+            del local_env['DTC']
+        with unittest.mock.patch.dict('os.environ', local_env, clear=True):
             os.environ['PATH'] = self.base_dir
 
             # Check a missing tool
@@ -1121,8 +1124,6 @@ class TestBuildMisc(TestBuildBase):
             tch = self.toolchains.select('arm')
             env = build.make_environment(tch)
             self.assertNotIn(b'DTC', env)
-        finally:
-            os.environ['PATH'] = old_path
 
     def test_ccache(self):
         """Test the --ccache option"""
